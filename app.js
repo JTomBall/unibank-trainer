@@ -272,8 +272,9 @@
   function loadRootState() {
     try {
       const raw = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+      const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
       return {
-        theme: raw.theme || 'light',
+        theme: raw.theme || (sysDark ? 'dark' : 'light'),
         activePackId: raw.activePackId || '',
         byPack: raw.byPack || {},
         packUrls: raw.packUrls || {}
@@ -1562,10 +1563,12 @@
 
   // Theme
   const themeBtn = document.getElementById('themeBtn');
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
   function applyTheme(t) {
     rootState.theme = t;
     document.documentElement.setAttribute('data-theme', t);
-    themeBtn.textContent = t === 'dark' ? '☀️' : '🌙';
+    themeBtn.textContent = t === 'dark' ? '☀️ 浅色' : '🌙 深色';
+    if (metaTheme) metaTheme.setAttribute('content', t === 'dark' ? '#0b1120' : '#2563eb');
     saveRootState();
   }
   applyTheme(rootState.theme);
