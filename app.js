@@ -275,10 +275,11 @@
       return {
         theme: raw.theme || 'light',
         activePackId: raw.activePackId || '',
-        byPack: raw.byPack || {}
+        byPack: raw.byPack || {},
+        packUrls: raw.packUrls || {}
       };
     } catch {
-      return { theme: 'light', activePackId: '', byPack: {} };
+      return { theme: 'light', activePackId: '', byPack: {}, packUrls: {} };
     }
   }
   const rootState = loadRootState();
@@ -1289,66 +1290,196 @@
     return 'application/octet-stream';
   }
 
+  function base64UrlToBytes(b64u) {
+    let s = String(b64u || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function parseMegaFileLink(rawUrl) {
+    const u = String(rawUrl || '').trim();
+    if (/mega\.(?:nz|co\.nz)\/folder\//i.test(u) || /mega\.(?:nz|co\.nz)\/#F!/i.test(u)) {
+      throw new Error('暂不支持文件夹链接，请直接分享单个 .zip / .json 文件的 MEGA 链接（包含密钥）');
+    }
+    let m = u.match(/mega\.(?:nz|co\.nz)\/file\/([A-Za-z0-9_-]{4,16})#([A-Za-z0-9_-]{32,64})/i);
+    if (!m) m = u.match(/mega\.(?:nz|co\.nz)\/#!([A-Za-z0-9_-]{4,16})!([A-Za-z0-9_-]{32,64})/i);
+    if (!m) return null;
+    return { fileId: m[1], keyStr: m[2] };
+  }
+
+  async function streamFetchBytes(url, totalHint, pctStart, pctEnd, label) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`);
+    const total = Number(res.headers.get('content-length')) || Number(totalHint) || 0;
+    if (!res.body || !res.body.getReader) {
+      const ab = await res.arrayBuffer();
+      return new Uint8Array(ab);
+    }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.length;
+      if (total > 0) {
+        const pct = pctStart + ((pctEnd - pctStart) * Math.min(1, loaded / total));
+        setImportStatus(`${label}（${(loaded / 1024 / 1024).toFixed(1)} / ${(total / 1024 / 1024).toFixed(1)} MB）…`, pct);
+      } else {
+        setImportStatus(`${label}（已下载 ${(loaded / 1024 / 1024).toFixed(1)} MB）…`, (pctStart + pctEnd) / 2);
+      }
+    }
+    const merged = new Uint8Array(loaded);
+    let offset = 0;
+    for (const c of chunks) { merged.set(c, offset); offset += c.length; }
+    return merged;
+  }
+
+  async function downloadAndDecryptMegaFile(megaInfo) {
+    if (!window.crypto || !window.crypto.subtle) {
+      throw new Error('当前浏览器环境不支持 WebCrypto（请在 HTTPS 网址下打开）');
+    }
+    const k = base64UrlToBytes(megaInfo.keyStr);
+    if (k.length < 32) throw new Error('MEGA 链接密钥不完整（请复制带 #密钥 的完整链接）');
+
+    // Derive 16-byte AES-128 file key & 8-byte CTR nonce per MEGA spec
+    const aesKeyBytes = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) aesKeyBytes[i] = k[i] ^ k[i + 16];
+    const iv16 = new Uint8Array(16);
+    iv16.set(k.subarray(16, 24), 0);
+
+    setImportStatus('正在连接 MEGA 获取加密文件地址…', 8);
+    const apiRes = await fetch(`https://g.api.mega.co.nz/cs?id=${Math.floor(Math.random() * 1e9)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify([{ a: 'g', g: 1, ssl: 2, p: megaInfo.fileId }])
+    });
+    if (!apiRes.ok) throw new Error(`MEGA API 请求失败（HTTP ${apiRes.status}）`);
+    const payload = await apiRes.json();
+    const item = Array.isArray(payload) ? payload[0] : payload;
+    if (typeof item === 'number') {
+      const errMap = {
+        '-2': 'MEGA 链接参数无效',
+        '-9': 'MEGA 文件不存在或已取消分享',
+        '-16': 'MEGA 分享账号受限',
+        '-17': '已达 MEGA 当前 IP 免费流量限额，请稍后再试或本地下载后导入'
+      };
+      throw new Error(errMap[String(item)] || `MEGA 接口返回错误码 ${item}`);
+    }
+    if (!item || !item.g) throw new Error('未能从 MEGA 获取下载地址');
+
+    const encrypted = await streamFetchBytes(item.g, item.s || 0, 12, 58, '正在从 MEGA 下载加密数据包');
+    setImportStatus('正在浏览器本地 AES-128-CTR 解密…', 62);
+    const cryptoKey = await window.crypto.subtle.importKey('raw', aesKeyBytes, { name: 'AES-CTR' }, false, ['decrypt']);
+    const plainBuf = await window.crypto.subtle.decrypt(
+      { name: 'AES-CTR', counter: iv16, length: 64 },
+      cryptoKey,
+      encrypted
+    );
+    return new Uint8Array(plainBuf);
+  }
+
+  async function importPackBytes(bytes, label = '数据包', sourceUrl = '', rememberUrl = false) {
+    let rawPack = null;
+    const assetEntries = [];
+    const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+
+    if (isZip) {
+      if (typeof window.fflate === 'undefined' || !window.fflate.unzip) {
+        throw new Error('ZIP 解压引擎未加载');
+      }
+      setImportStatus(`正在解压 ${label}（${(bytes.length / 1024 / 1024).toFixed(1)} MB）…`, 68);
+      const files = await new Promise((resolve, reject) => {
+        window.fflate.unzip(bytes, (err, unzipped) => (err ? reject(err) : resolve(unzipped)));
+      });
+      const names = Object.keys(files);
+      const packJsonName = names.find(n => n === 'pack.json' || n.endsWith('/pack.json'));
+      if (!packJsonName) throw new Error('ZIP 包内未找到 pack.json');
+      const prefix = packJsonName.slice(0, packJsonName.length - 'pack.json'.length);
+      const dec = new TextDecoder('utf-8');
+      rawPack = JSON.parse(dec.decode(files[packJsonName]));
+
+      setImportStatus('正在提取图片资源…', 76);
+      for (const fullName of names) {
+        if (fullName === packJsonName || fullName.endsWith('/')) continue;
+        const rel = fullName.startsWith(prefix) ? fullName.slice(prefix.length) : fullName;
+        const b = files[fullName];
+        if (b && b.length) {
+          assetEntries.push({ path: rel.replace(/\\/g, '/'), blob: new Blob([b], { type: mimeFromPath(rel) }) });
+        }
+      }
+    } else {
+      const txt = new TextDecoder('utf-8').decode(bytes).trim();
+      if (!txt.startsWith('{')) throw new Error('无法识别的数据格式（非有效 .zip 或 .json，请检查链接或密钥是否正确）');
+      rawPack = JSON.parse(txt);
+      setImportStatus('正在校验并写入离线存储…', 75);
+    }
+
+    rawPack.assetCount = assetEntries.length;
+    rawPack.importedAt = new Date().toISOString();
+    const norm = normalizePack(rawPack);
+
+    setImportStatus(`正在写入 IndexedDB（${norm.questions.length} 题 / ${assetEntries.length} 张图）…`, 86);
+    await idbPutPack(norm);
+    if (assetEntries.length) {
+      await idbPutAssetsBatch(norm.id, assetEntries);
+    }
+
+    if (sourceUrl && rememberUrl) {
+      rootState.packUrls[norm.id] = sourceUrl;
+      saveRootState();
+    }
+
+    installedPacks = (await idbGetAllPacks()).map(normalizePack);
+    activatePack(norm);
+    renderInstalledPacksList();
+    setImportStatus(`✅ 已成功加载「${norm.name}」（${norm.questions.length} 题 · ${assetEntries.length} 张图）并永久离线缓存！`, 100);
+    return norm;
+  }
+
   async function importPackFile(file) {
     if (!file) return;
     try {
-      setImportStatus(`正在读取 ${file.name}…`, 10);
-      const lower = file.name.toLowerCase();
-
-      let rawPack = null;
-      const assetEntries = [];
-
-      if (lower.endsWith('.json')) {
-        const txt = await file.text();
-        rawPack = JSON.parse(txt);
-        setImportStatus('正在校验并写入离线存储…', 70);
-      } else if (lower.endsWith('.zip')) {
-        if (typeof window.fflate === 'undefined' || !window.fflate.unzip) {
-          throw new Error('ZIP 解压引擎未加载');
-        }
-        const buf = new Uint8Array(await file.arrayBuffer());
-        setImportStatus(`正在解压 ${file.name}（${(buf.length / 1024 / 1024).toFixed(1)} MB）…`, 30);
-        const files = await new Promise((resolve, reject) => {
-          window.fflate.unzip(buf, (err, unzipped) => (err ? reject(err) : resolve(unzipped)));
-        });
-        const names = Object.keys(files);
-        const packJsonName = names.find(n => n === 'pack.json' || n.endsWith('/pack.json'));
-        if (!packJsonName) throw new Error('ZIP 包内未找到 pack.json');
-        const prefix = packJsonName.slice(0, packJsonName.length - 'pack.json'.length);
-        const dec = new TextDecoder('utf-8');
-        rawPack = JSON.parse(dec.decode(files[packJsonName]));
-
-        setImportStatus('正在提取图片资源…', 55);
-        for (const fullName of names) {
-          if (fullName === packJsonName || fullName.endsWith('/')) continue;
-          const rel = fullName.startsWith(prefix) ? fullName.slice(prefix.length) : fullName;
-          const bytes = files[fullName];
-          if (bytes && bytes.length) {
-            assetEntries.push({ path: rel.replace(/\\/g, '/'), blob: new Blob([bytes], { type: mimeFromPath(rel) }) });
-          }
-        }
-      } else {
-        throw new Error('仅支持 .zip 或 .json 格式的题库数据包');
-      }
-
-      rawPack.assetCount = assetEntries.length;
-      rawPack.importedAt = new Date().toISOString();
-      const norm = normalizePack(rawPack);
-
-      setImportStatus(`正在写入 IndexedDB（${norm.questions.length} 题 / ${assetEntries.length} 张图）…`, 78);
-      await idbPutPack(norm);
-      if (assetEntries.length) {
-        await idbPutAssetsBatch(norm.id, assetEntries);
-      }
-
-      installedPacks = (await idbGetAllPacks()).map(normalizePack);
-      activatePack(norm);
-      renderInstalledPacksList();
-      setImportStatus(`✅ 已成功导入「${norm.name}」（${norm.questions.length} 题 · ${assetEntries.length} 张图）并永久缓存！`, 100);
+      setImportStatus(`正在读取 ${file.name}…`, 15);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await importPackBytes(bytes, file.name);
     } catch (err) {
       setImportStatus(`❌ 导入失败：${err.message || err}`, null, true);
     }
   }
+
+  async function importPackFromUrl(rawUrl, rememberUrl = true) {
+    const url = String(rawUrl || '').trim();
+    if (!url) {
+      setImportStatus('❌ 请先粘贴 MEGA 分享链接或 HTTPS 直链', null, true);
+      return;
+    }
+    const btn = document.getElementById('importUrlBtn');
+    if (btn) btn.disabled = true;
+    try {
+      let bytes;
+      const megaInfo = parseMegaFileLink(url);
+      if (megaInfo) {
+        bytes = await downloadAndDecryptMegaFile(megaInfo);
+        await importPackBytes(bytes, 'MEGA 题库包', url, rememberUrl);
+      } else if (/^https?:\/\//i.test(url)) {
+        bytes = await streamFetchBytes(url, 0, 10, 62, '正在下载远程数据包');
+        await importPackBytes(bytes, '远程题库包', url, rememberUrl);
+      } else {
+        throw new Error('链接格式无效，请输入 https://mega.nz/file/...#... 或 https://... 直链');
+      }
+    } catch (err) {
+      setImportStatus(`❌ 拉取失败：${err.message || err}`, null, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  window.UniBankImportUrl = importPackFromUrl;
 
   function renderInstalledPacksList() {
     const el = document.getElementById('installedPacksList');
@@ -1371,13 +1502,20 @@
               ${p.questions.length} 题 · ${p.assetCount || 0} 图 · ${p.notes.length} 节笔记 · 错题 ${misN} · v${esc(p.version)}
             </div>
           </div>
-          <div style="display:flex;gap:6px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${rootState.packUrls[p.id] ? `<button type="button" class="btn btn-sm" data-sync-pack="${esc(p.id)}">🔄 从链接更新</button>` : ''}
             ${isAct ? '' : `<button type="button" class="btn btn-primary btn-sm" data-use-pack="${esc(p.id)}">切换使用</button>`}
             <button type="button" class="btn btn-sm" data-del-pack="${esc(p.id)}">🗑 删除</button>
           </div>
         </div>`;
     }).join('');
 
+    el.querySelectorAll('[data-sync-pack]').forEach(b => {
+      b.addEventListener('click', () => {
+        const u = rootState.packUrls[b.dataset.syncPack];
+        if (u) importPackFromUrl(u, true);
+      });
+    });
     el.querySelectorAll('[data-use-pack]').forEach(b => {
       b.addEventListener('click', () => {
         const found = installedPacks.find(p => p.id === b.dataset.usePack);
@@ -1465,6 +1603,18 @@
     e.preventDefault();
     dropzone.classList.remove('dragover');
     if (e.dataTransfer.files[0]) importPackFile(e.dataTransfer.files[0]);
+  });
+
+  // MEGA / Direct URL import
+  const packUrlInput = document.getElementById('packUrlInput');
+  document.getElementById('importUrlBtn').addEventListener('click', () => {
+    importPackFromUrl(packUrlInput.value, document.getElementById('rememberPackUrlChk').checked);
+  });
+  packUrlInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      importPackFromUrl(packUrlInput.value, document.getElementById('rememberPackUrlChk').checked);
+    }
   });
 
   // Progress Export / Import

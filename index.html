@@ -183,12 +183,26 @@
 
     <div class="dropzone" id="packDropzone">
       <div style="font-size:26px;margin-bottom:4px">📥</div>
-      <div style="font-weight:800;font-size:14.5px">点击选择或拖拽导入题库包（<code>.zip</code> / <code>.json</code>）</div>
+      <div style="font-weight:800;font-size:14.5px">点击选择或拖拽导入本地题库包（<code>.zip</code> / <code>.json</code>）</div>
       <div style="font-size:12px;color:var(--sub);margin-top:4px">
         支持包含图片与自定义模考规则的 <code>.zip</code> 包，或纯文本 <code>.json</code> 题库。<br>
         导入后永久保存在本设备浏览器 <code>IndexedDB</code> 中，离线随时刷题（支持覆盖升级，原有错题不丢）。
       </div>
       <input id="packFileInput" type="file" accept=".zip,.json" style="display:none">
+    </div>
+
+    <div style="padding:13px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel-2);margin-bottom:14px">
+      <div style="font-weight:800;font-size:13.5px;margin-bottom:6px">☁️ 通过 MEGA 分享链接 / 直链直接下载并自动展开</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="packUrlInput" type="url" placeholder="粘贴 https://mega.nz/file/xxxx#yyyy 或 HTTPS .zip/.json 直链…" style="flex:1;min-width:220px;padding:8px 11px;border-radius:9px;border:1px solid var(--line);background:var(--panel);font-size:13px">
+        <button id="importUrlBtn" class="btn btn-primary" type="button">☁️ 下载并展开</button>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:7px;font-size:11.5px;color:var(--muted)">
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+          <input id="rememberPackUrlChk" type="checkbox" checked> 仅在本机浏览器记住该链接（便于日后一键更新）
+        </label>
+        <span>纯前端本地 WebCrypto 解密，链接绝不上传任何服务器</span>
+      </div>
       <div class="prog-bar-wrap" id="importProgWrap"><div class="prog-bar-fill" id="importProgFill"></div></div>
       <div id="importStatusMsg" style="font-size:12.5px;margin-top:8px;font-weight:700"></div>
     </div>
