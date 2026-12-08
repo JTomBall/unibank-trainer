@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2563eb">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>UniBank · 通用多题库离线刷题与模考平台</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./vendor/katex/katex.min.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-logo" id="brandLogo">UNI</div>
+    <div class="brand-txt">
+      <h1 id="brandTitle">UniBank 通用刷题与模考系统</h1>
+      <small id="bankMetaLine">正在初始化离线存储…</small>
+    </div>
+  </div>
+  <div class="pack-switch-wrap">
+    <select id="packSwitcher" class="pack-select" title="切换已安装的题库包"></select>
+    <button id="openPackMgrBtn" class="btn btn-primary btn-sm" type="button">📦 题库管理 / 导入</button>
+    <button id="themeBtn" class="btn btn-sm" type="button">🌙</button>
+  </div>
+</header>
+
+<nav class="nav-bar" id="navTabs">
+  <button class="nav-btn active" data-tab="exam" type="button" id="tabExamBtn">🎯 模拟考试</button>
+  <button class="nav-btn" data-tab="practice" type="button">⚡ 随机刷题</button>
+  <button class="nav-btn" data-tab="reader" type="button">📖 题库阅读器</button>
+  <button class="nav-btn" data-tab="notes" type="button" id="tabNotesBtn">📘 讲义笔记</button>
+  <button class="nav-btn" data-tab="mistakes" type="button">📕 错题本 &amp; 记录</button>
+</nav>
+
+<div class="demo-banner" id="demoBanner">
+  <div>💡 当前加载的是内置示例题库。把你放在 MEGA / 网盘里的题库包（<code>.zip</code> / <code>.json</code>）导入一次，即永久离线缓存在本设备浏览器中。</div>
+  <button id="demoImportBtn" class="btn btn-primary btn-sm" type="button">📦 立即导入题库包</button>
+</div>
+
+<main class="container">
+  <!-- 1. 模拟考试 -->
+  <section id="view-exam" class="view active">
+    <div id="examLobby" class="grid-2">
+      <div class="card">
+        <h2 id="examLobbyTitle" style="margin:0 0 6px">模拟考试</h2>
+        <p id="examLobbyDesc" style="margin:0 0 12px;color:var(--sub);font-size:13.5px"></p>
+
+        <div class="stat-grid" id="lobbyStats"></div>
+
+        <div class="opt-row">
+          <label class="opt-chk"><input id="optPreferFresh" type="checkbox" checked> 优先抽未做过 / 错题</label>
+          <label class="opt-chk" id="optTfWrap" style="display:none"><input id="optIncludeTf" type="checkbox" checked> <span id="optTfLabel">允许混入正误题</span></label>
+        </div>
+
+        <div class="opt-row">
+          <button id="startRandomExamBtn" class="btn btn-primary" type="button" style="padding:10px 20px;font-size:14px">🎲 开始随机全真模考</button>
+        </div>
+        <div class="opt-row" id="examPresetsRow" style="margin-top:4px;display:none"></div>
+      </div>
+
+      <div class="card">
+        <h3 id="gradeTableTitle" style="margin:0 0 8px">评级规则</h3>
+        <table class="rule-table">
+          <thead><tr><th>等级</th><th>分数区间</th><th>约答对题数</th><th>说明</th></tr></thead>
+          <tbody id="gradeTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 进行中 / 复盘中的考试 -->
+    <div id="examActive" style="display:none">
+      <div id="examResultBox" style="display:none"></div>
+      <div class="exam-bar">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <strong id="examModeTitle">模拟考试</strong>
+          <span id="examProgressPill" class="pill pill-src">已答 0 / 0</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <div id="examTimer" class="timer">00:00</div>
+          <button id="pauseTimerBtn" class="btn btn-sm" type="button">⏸ 暂停</button>
+          <button id="submitExamBtn" class="btn btn-primary btn-sm" type="button">✅ 交卷评级</button>
+          <button id="exitExamBtn" class="btn btn-sm" type="button">返回大厅</button>
+        </div>
+      </div>
+
+      <div class="exam-layout">
+        <div class="card" id="examQuestionCard"></div>
+        <aside class="card" style="position:sticky;top:76px">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+            <strong>答题卡</strong>
+            <label id="wrongOnlyWrap" style="display:none;font-size:12px;cursor:pointer">
+              <input id="examWrongOnly" type="checkbox"> 只看错题
+            </label>
+          </div>
+          <div id="examSheetSections"></div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:8px">
+            快捷键：<code>1-4</code> 选答案 · <code>← / →</code> 切题
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 随机刷题 -->
+  <section id="view-practice" class="view">
+    <div class="filter-bar">
+      <select id="prDomain"></select>
+      <select id="prSource"><option value="all">全部来源</option></select>
+      <select id="prType">
+        <option value="auto">仅可自动判分题</option>
+        <option value="all">全部题型（含计算/论述自评）</option>
+        <option value="essay">仅计算/论述自评题</option>
+      </select>
+      <button id="prRandomNextBtn" class="btn btn-primary" type="button">🎲 换一题</button>
+      <span id="prSessionStat" style="margin-left:auto;font-size:12.5px;color:var(--muted)">本次 0 题</span>
+    </div>
+    <div class="card" id="practiceCard"></div>
+  </section>
+
+  <!-- 3. 题库阅读器 -->
+  <section id="view-reader" class="view">
+    <div class="filter-bar">
+      <input id="rdSearch" type="search" placeholder="🔍 关键词搜索（题干 / 章节 / 公式 / 扫描题日文词）…" style="flex:1;min-width:210px">
+      <select id="rdDomain"></select>
+      <select id="rdSource"><option value="all">全部来源</option></select>
+      <label class="opt-chk" style="padding:5px 10px"><input id="rdHasImg" type="checkbox"> 仅看配图题</label>
+      <label class="opt-chk" style="padding:5px 10px"><input id="rdShowAns" type="checkbox" checked> 显示解析</label>
+      <span id="rdCountPill" class="pill pill-src">0 题</span>
+    </div>
+    <div class="reader-layout">
+      <div class="reader-list" id="readerList"></div>
+      <div class="card" id="readerDetail"></div>
+    </div>
+  </section>
+
+  <!-- 4. 讲义笔记 -->
+  <section id="view-notes" class="view">
+    <div class="filter-bar">
+      <input id="noteSearch" type="search" placeholder="🔍 搜索笔记章节或内容…" style="flex:1;min-width:220px">
+      <span id="noteCountPill" class="pill pill-src">0 节</span>
+    </div>
+    <div class="reader-layout">
+      <div class="reader-list" id="noteList"></div>
+      <div class="card" id="noteDetail" style="white-space:pre-wrap;font-size:14.5px;line-height:1.85"></div>
+    </div>
+  </section>
+
+  <!-- 5. 错题本 & 记录 -->
+  <section id="view-mistakes" class="view">
+    <div class="grid-2">
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+          <h3 style="margin:0">📕 当前题库错题本（<span id="misCountNum">0</span>）</h3>
+          <div style="display:flex;gap:6px">
+            <button id="drillMistakesBtn" class="btn btn-primary btn-sm" type="button">⚡ 随机专练错题</button>
+            <button id="clearMistakesBtn" class="btn btn-sm" type="button">清空错题</button>
+          </div>
+        </div>
+        <div id="mistakesList" style="max-height:60vh;overflow:auto"></div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+          <h3 style="margin:0">🏆 模考历史成绩</h3>
+          <button id="clearHistoryBtn" class="btn btn-sm" type="button">清空记录</button>
+        </div>
+        <div id="historyList" style="max-height:60vh;overflow:auto"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- 题库包管理弹窗 -->
+<div class="modal-backdrop" id="packModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h2 style="margin:0;font-size:17px">📦 题库数据包管理 &amp; 多端同步</h2>
+      <button id="closePackModalBtn" class="btn btn-sm" type="button">✕ 关闭</button>
+    </div>
+
+    <div class="dropzone" id="packDropzone">
+      <div style="font-size:26px;margin-bottom:4px">📥</div>
+      <div style="font-weight:800;font-size:14.5px">点击选择或拖拽导入题库包（<code>.zip</code> / <code>.json</code>）</div>
+      <div style="font-size:12px;color:var(--sub);margin-top:4px">
+        支持包含图片与自定义模考规则的 <code>.zip</code> 包，或纯文本 <code>.json</code> 题库。<br>
+        导入后永久保存在本设备浏览器 <code>IndexedDB</code> 中，离线随时刷题（支持覆盖升级，原有错题不丢）。
+      </div>
+      <input id="packFileInput" type="file" accept=".zip,.json" style="display:none">
+      <div class="prog-bar-wrap" id="importProgWrap"><div class="prog-bar-fill" id="importProgFill"></div></div>
+      <div id="importStatusMsg" style="font-size:12.5px;margin-top:8px;font-weight:700"></div>
+    </div>
+
+    <h3 style="margin:10px 0 8px;font-size:14px">已安装的题库包</h3>
+    <div id="installedPacksList"></div>
+
+    <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line)">
+      <h3 style="margin:0 0 8px;font-size:14px">💾 学习进度跨设备同步（错题 / 收藏 / 模考记录）</h3>
+      <p style="margin:0 0 10px;font-size:12.5px;color:var(--sub)">
+        导出极小的 JSON 备份文件存到你的 MEGA / iCloud / 网盘，在手机、iPad 或其他电脑上导入即可合并同步。
+      </p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button id="exportProgressBtn" class="btn btn-sm" type="button">⬇ 导出全部进度 (.json)</button>
+        <button id="importProgressBtn" class="btn btn-sm" type="button">⬆ 导入并合并进度 (.json)</button>
+        <input id="progressFileInput" type="file" accept=".json" style="display:none">
+      </div>
+    </div>
+
+    <details style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line)">
+      <summary style="cursor:pointer;font-weight:700;font-size:13px">📐 通用题库包格式说明（pack.json 规范 &amp; 模板下载）</summary>
+      <p style="font-size:12.5px;color:var(--sub);margin:8px 0">
+        任意考试都可按此 JSON 结构封装（带图片时与 <code>assets/</code> 一起打成 <code>.zip</code>），规则自动生效：
+      </p>
+      <div class="code-box" id="schemaSampleBox"></div>
+      <div style="margin-top:8px">
+        <button id="downloadTemplateBtn" class="btn btn-sm" type="button">⬇ 下载空白题库模板 (sample-pack.json)</button>
+      </div>
+    </details>
+  </div>
+</div>
+
+<!-- 图片灯箱 -->
+<div class="lightbox" id="lightbox"><img id="lightboxImg" src="" alt="大图预览"></div>
+
+<script src="./vendor/katex/katex.min.js"></script>
+<script src="./vendor/katex/auto-render.min.js"></script>
+<script src="./vendor/fflate.min.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
